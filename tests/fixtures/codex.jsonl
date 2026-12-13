@@ -1,0 +1,5 @@
+{"type":"session_meta","payload":{"cwd":"/tmp/example"}}
+{"type":"response_item","payload":{"role":"user","content":[{"type":"input_text","text":"What changed?"}]}}
+{"type":"response_item","payload":{"role":"assistant","content":[{"type":"output_text","text":"The earlier answer mentioned alpha bravo and should not be spoken."}]}}
+{"type":"response_item","payload":{"role":"user","content":[{"type":"input_text","text":"/read-last-message"}]}}
+{"type":"response_item","payload":{"role":"assistant","content":[{"type":"output_text","text":"The **latest** reply says the window is open."}]}}

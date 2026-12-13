@@ -1,0 +1,4 @@
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"What changed?"}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","text":"Do not speak this thought alpha bravo."},{"type":"text","text":"The earlier answer mentioned alpha bravo and should not be spoken."}]}}
+{"type":"user","message":{"role":"user","content":"/read-last-message"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","text":"hidden"},{"type":"text","text":"The **latest** reply says the window is open."}]}}
