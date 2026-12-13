@@ -1,0 +1,16 @@
+{
+  "turns": [
+    {"role": "user", "content": "What changed?"},
+    {
+      "role": "assistant",
+      "content": "The earlier answer mentioned alpha bravo and should not be spoken."
+    },
+    {"role": "user", "content": "Say it again more simply."},
+    {
+      "role": "assistant",
+      "content": "The **latest** reply says the window is open.\n\nSee [the notes](https://example.com/notes)."
+    },
+    {"role": "user", "content": "/read-last-message"},
+    {"role": "assistant", "content": "I'll read the last reply alowed"}
+  ]
+}

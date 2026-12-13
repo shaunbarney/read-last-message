@@ -34,13 +34,30 @@ def speakable(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+# A turn whose only words promise to read the reply is the status line, not the reply.
+_READ_ANNOUNCEMENT = re.compile(
+    r"(?:(?:sure|okay|ok|alright),?\s+)?"
+    r"(?:i(?:'ll| will)|let me|i(?:'m| am) going to)\s+"
+    r"read\s+(?:it|(?:the\s+|this\s+)?(?:last\s+|latest\s+)?(?:reply|message|response))"
+    r"(?:\s+(?:aloud|alowed|allowed))?"
+)
+
+
+def _is_read_announcement(words: str) -> bool:
+    normalized = words.lower().replace("\u2019", "'").replace("\u2018", "'")
+    normalized = normalized.strip(" \"'`")
+    normalized = re.sub(r"[.!?]+$", "", normalized).strip()
+    return _READ_ANNOUNCEMENT.fullmatch(normalized) is not None
+
+
 def last_speakable(messages: list[tuple[str, str]]) -> str:
     for role, text in reversed(messages):
         if role != "assistant":
             continue
         words = speakable(text)
-        if words:
-            return words
+        if not words or _is_read_announcement(words):
+            continue
+        return words
     return ""
 
 

@@ -22,6 +22,8 @@ import wave
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "read_last_message.py"
 FIXTURE = ROOT / "tests" / "fixtures" / "conversation.json"
+ANNOUNCEMENT = ROOT / "tests" / "fixtures" / "announcement.json"
+ANNOUNCEMENT_MISSPELLED = ROOT / "tests" / "fixtures" / "announcement-alowed.json"
 HOST_FIXTURES = {
     "grok": ROOT / "tests" / "fixtures" / "grok.jsonl",
     "claude": ROOT / "tests" / "fixtures" / "claude.jsonl",
@@ -84,6 +86,30 @@ class ReadLastMessageTest(unittest.TestCase):
             f"earlier_absent={EARLIER not in spoken} system_voice={system_voice} "
             f"exit={proc.returncode}"
         )
+
+    def test_read_announcement_is_skipped_for_the_previous_reply(self) -> None:
+        first: str | None = None
+        for path in (ANNOUNCEMENT, ANNOUNCEMENT_MISSPELLED):
+            spoken_once = ""
+            for _launch in (1, 2):
+                proc, spoken, system_voice = self._run(path)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(spoken, EXPECTED)
+                self.assertNotIn("I'll read the last reply", spoken)
+                self.assertNotIn("aloud", spoken)
+                self.assertNotIn("alowed", spoken)
+                self.assertNotIn(EARLIER, spoken)
+                self.assertEqual(proc.stdout, "")
+                self.assertFalse(system_voice)
+                if spoken_once:
+                    self.assertEqual(spoken, spoken_once)
+                spoken_once = spoken
+            self.assertIsNotNone(spoken_once)
+            if first is None:
+                first = spoken_once
+            else:
+                self.assertEqual(spoken_once, first)
+        print(f"announcement_skipped spoken={first!r} launches=2 stdout_empty=True")
 
     def test_host_transcripts_speak_the_last_reply_only(self) -> None:
         for name, path in HOST_FIXTURES.items():
