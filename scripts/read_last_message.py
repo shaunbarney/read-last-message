@@ -45,13 +45,23 @@ def last_speakable(messages: list[tuple[str, str]]) -> str:
     return ""
 
 
+def _join(previous: str, text: str, joiner: str) -> str:
+    if previous == "":
+        return text
+    # Streamed Grok chunks use an empty joiner. A chunk boundary is not a
+    # word boundary, so add a space only when neither side already has one.
+    if joiner == "":
+        if previous[-1].isspace() or text[:1].isspace():
+            return previous + text
+        return previous + " " + text
+    return previous + joiner + text
+
+
 def _add(messages: list[tuple[str, str]], role: str, text: str, joiner: str) -> None:
     if role == "assistant" and text == "":
         return
     if messages and messages[-1][0] == role:
-        previous = messages[-1][1]
-        joined = text if previous == "" else previous + joiner + text
-        messages[-1] = (role, joined)
+        messages[-1] = (role, _join(messages[-1][1], text, joiner))
         return
     messages.append((role, text))
 

@@ -23,6 +23,8 @@ HOST_FIXTURES = {
 }
 EXPECTED = "The latest reply says the window is open. See the notes."
 HOST_EXPECTED = "The latest reply says the window is open."
+CHUNK_GAP = ROOT / "tests" / "fixtures" / "grok-chunk-gap.jsonl"
+CHUNK_GAP_EXPECTED = "The count is three. The skill is ready."
 EARLIER = "alpha bravo"
 
 FAKE_SAY = textwrap.dedent(
@@ -91,6 +93,20 @@ class ReadLastMessageTest(unittest.TestCase):
                 self.assertNotIn("Do not speak this thought", spoken)
                 self.assertEqual(proc.stdout, "")
                 self.assertNotIn(HOST_EXPECTED, proc.stdout)
+
+    def test_grok_chunks_without_a_boundary_space_stay_separate_sentences(self) -> None:
+        proc, spoken = self._run(CHUNK_GAP)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(spoken, CHUNK_GAP_EXPECTED)
+        self.assertNotIn("three.The", spoken)
+        self.assertNotIn(EARLIER, spoken)
+        self.assertEqual(proc.stdout, "")
+        self.assertNotIn(CHUNK_GAP_EXPECTED, proc.stdout)
+        print(
+            f"chunk_gap_spoken={spoken!r} glued={'three.The' in spoken} "
+            f"stdout_empty={proc.stdout == ''} earlier_absent={EARLIER not in spoken} "
+            f"exit={proc.returncode}"
+        )
 
     def test_claude_project_folder_matches_claude_code(self) -> None:
         spec = importlib.util.spec_from_file_location("read_last_message", SCRIPT)
