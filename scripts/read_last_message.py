@@ -34,20 +34,39 @@ def speakable(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-# A turn whose only words promise to read the reply is the status line, not the reply.
-_READ_ANNOUNCEMENT = re.compile(
-    r"(?:(?:sure|okay|ok|alright),?\s+)?"
-    r"(?:i(?:'ll| will)|let me|i(?:'m| am) going to)\s+"
-    r"read\s+(?:it|(?:the\s+|this\s+)?(?:last\s+|latest\s+)?(?:reply|message|response))"
-    r"(?:\s+(?:aloud|alowed|allowed))?"
+# A turn is a status line when every clause only says the reply will be, or was, read aloud.
+_STATUS_CLAUSES = (
+    re.compile(
+        r"(?:(?:sure|okay|ok|alright),?\s+)?"
+        r"(?:i(?:'ll| will)|let me|i(?:'m| am) going to)\s+"
+        r"read\s+(?:it|(?:the\s+|this\s+)?(?:last\s+|latest\s+)?(?:reply|message|response))"
+        r"(?:\s+(?:aloud|alowed|allowed))?",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:the\s+)?(?:last|latest)\s+(?:reply|message|response)\s+was\s+read"
+        r"(?:\s+(?:aloud|alowed|allowed))?",
+        re.IGNORECASE,
+    ),
+    re.compile(r"leave\s+it\s+out\s+of\s+the\s+chat", re.IGNORECASE),
+    re.compile(r"(?:write|type)\s+no\s+chat\s+text", re.IGNORECASE),
 )
 
 
 def _is_read_announcement(words: str) -> bool:
     normalized = words.lower().replace("\u2019", "'").replace("\u2018", "'")
-    normalized = normalized.strip(" \"'`")
-    normalized = re.sub(r"[.!?]+$", "", normalized).strip()
-    return _READ_ANNOUNCEMENT.fullmatch(normalized) is not None
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    if normalized == "":
+        return False
+    previous = None
+    while previous != normalized:
+        previous = normalized
+        for pattern in _STATUS_CLAUSES:
+            normalized = pattern.sub(" ", normalized)
+        normalized = re.sub(r"[.!?,'\"`]+", " ", normalized)
+        normalized = re.sub(r"\b(?:and|then)\b", " ", normalized)
+        normalized = re.sub(r"\s+", " ", normalized).strip()
+    return normalized == ""
 
 
 def last_speakable(messages: list[tuple[str, str]]) -> str:

@@ -24,6 +24,7 @@ SCRIPT = ROOT / "scripts" / "read_last_message.py"
 FIXTURE = ROOT / "tests" / "fixtures" / "conversation.json"
 ANNOUNCEMENT = ROOT / "tests" / "fixtures" / "announcement.json"
 ANNOUNCEMENT_MISSPELLED = ROOT / "tests" / "fixtures" / "announcement-alowed.json"
+ANNOUNCEMENT_STATUS = ROOT / "tests" / "fixtures" / "announcement-status.jsonl"
 HOST_FIXTURES = {
     "grok": ROOT / "tests" / "fixtures" / "grok.jsonl",
     "claude": ROOT / "tests" / "fixtures" / "claude.jsonl",
@@ -89,13 +90,15 @@ class ReadLastMessageTest(unittest.TestCase):
 
     def test_read_announcement_is_skipped_for_the_previous_reply(self) -> None:
         first: str | None = None
-        for path in (ANNOUNCEMENT, ANNOUNCEMENT_MISSPELLED):
+        for path in (ANNOUNCEMENT, ANNOUNCEMENT_MISSPELLED, ANNOUNCEMENT_STATUS):
             spoken_once = ""
             for _launch in (1, 2):
                 proc, spoken, system_voice = self._run(path)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertEqual(spoken, EXPECTED)
                 self.assertNotIn("I'll read the last reply", spoken)
+                self.assertNotIn("leave it out of the chat", spoken)
+                self.assertNotIn("was read aloud", spoken)
                 self.assertNotIn("aloud", spoken)
                 self.assertNotIn("alowed", spoken)
                 self.assertNotIn(EARLIER, spoken)
