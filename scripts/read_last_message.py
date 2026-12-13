@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 from typing import Any
@@ -234,6 +235,8 @@ def detect_host() -> str:
         return "claude"
     if os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SANDBOX"):
         return "codex"
+    if os.environ.get("OPENCODE_SESSION_ID") or os.environ.get("OPENCODE_CLIENT"):
+        return "opencode"
     return "grok"
 
 
@@ -242,7 +245,194 @@ def transcript_for(host: str, cwd: Path) -> Path | None:
         return claude_transcript(cwd)
     if host == "codex":
         return codex_transcript(cwd)
+    if host == "opencode":
+        return None
     return grok_transcript(None)
+
+
+def _ident(name: str) -> str:
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is None:
+        raise ValueError(name)
+    return name
+
+
+def opencode_database_path() -> Path:
+    configured = os.environ.get("OPENCODE_DB")
+    if configured:
+        return Path(configured).expanduser()
+    data_dir = os.environ.get("OPENCODE_DATA_DIR")
+    if data_dir:
+        return Path(data_dir).expanduser() / "opencode.db"
+    data_home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+    return data_home.expanduser() / "opencode" / "opencode.db"
+
+
+def _directory_matches(stored: str, cwd: Path) -> bool:
+    if stored == "":
+        return False
+    wanted = {str(cwd), str(cwd.resolve())}
+    if stored in wanted:
+        return True
+    try:
+        return str(Path(stored).expanduser().resolve()) in wanted
+    except OSError:
+        return False
+
+
+def _columns(database: sqlite3.Connection, table: str) -> set[str]:
+    return {str(row[1]) for row in database.execute(f"PRAGMA table_info({_ident(table)})")}
+
+
+def _json_object(raw: str) -> dict[str, Any]:
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _message_body(data: dict[str, Any]) -> str:
+    text = data.get("text")
+    if isinstance(text, str) and text:
+        return text
+    return _block_text(data.get("content"))
+
+
+def _part_words(raw: str) -> str:
+    data = _json_object(raw)
+    kind = data.get("type")
+    if kind not in (None, "text"):
+        return ""
+    if data.get("ignored") or data.get("synthetic"):
+        return ""
+    text = data.get("text")
+    return text if isinstance(text, str) else ""
+
+
+def _opencode_schema(database: sqlite3.Connection) -> tuple[str, str, str] | None:
+    names = {str(row[0]) for row in database.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if {"session_v2", "session_message", "session_part"} <= names:
+        return ("session_v2", "session_message", "session_part")
+    if {"session", "message", "part"} <= names:
+        return ("session", "message", "part")
+    return None
+
+
+def _opencode_session_id(database: sqlite3.Connection, table: str, cwd: Path) -> str | None:
+    table = _ident(table)
+    columns = _columns(database, table)
+    if "id" not in columns:
+        return None
+    session_id = os.environ.get("OPENCODE_SESSION_ID")
+    if session_id:
+        row = database.execute(f"SELECT id FROM {table} WHERE id = ?", (session_id,)).fetchone()
+        if row is not None:
+            return str(row["id"])
+    where: list[str] = []
+    if "parent_id" in columns:
+        where.append("parent_id IS NULL")
+    if "time_archived" in columns:
+        where.append("time_archived IS NULL")
+    clause = f"WHERE {' AND '.join(where)}" if where else ""
+    order = "time_updated DESC, id DESC" if "time_updated" in columns else "id DESC"
+    directory = "directory" if "directory" in columns else "NULL AS directory"
+    rows = database.execute(f"SELECT id, {directory} FROM {table} {clause} ORDER BY {order}")
+    for row in rows:
+        stored = row["directory"] if isinstance(row["directory"], str) else ""
+        if _directory_matches(stored, cwd):
+            return str(row["id"])
+    return None
+
+
+def _opencode_parts(database: sqlite3.Connection, table: str, session_id: str) -> dict[str, list[str]]:
+    table = _ident(table)
+    columns = _columns(database, table)
+    if "message_id" not in columns:
+        return {}
+    order = ["message_id"]
+    if "ordinal" in columns:
+        order.append("ordinal")
+    elif "time_created" in columns:
+        order.append("time_created")
+    if "id" in columns:
+        order.append("id")
+    type_filter = "AND type = 'text'" if "type" in columns else ""
+    rows = database.execute(
+        f"SELECT message_id, data FROM {table} WHERE session_id = ? {type_filter} ORDER BY {', '.join(order)}",
+        (session_id,),
+    )
+    grouped: dict[str, list[str]] = {}
+    for row in rows:
+        text = _part_words(str(row["data"] or ""))
+        if text:
+            grouped.setdefault(str(row["message_id"]), []).append(text)
+    return grouped
+
+
+def _opencode_turns(
+    database: sqlite3.Connection,
+    message_table: str,
+    part_table: str,
+    session_id: str,
+) -> list[tuple[str, str]]:
+    message_table = _ident(message_table)
+    columns = _columns(database, message_table)
+    parts = _opencode_parts(database, part_table, session_id)
+    if "seq" in columns:
+        order = "seq, id"
+    elif "time_created" in columns:
+        order = "time_created, id"
+    else:
+        order = "id"
+    type_sql = ", type" if "type" in columns else ""
+    rows = database.execute(
+        f"SELECT id, data{type_sql} FROM {message_table} WHERE session_id = ? ORDER BY {order}",
+        (session_id,),
+    )
+    messages: list[tuple[str, str]] = []
+    for row in rows:
+        data = _json_object(str(row["data"] or ""))
+        kind = row["type"] if "type" in columns else data.get("role")
+        if kind not in ("user", "assistant"):
+            continue
+        if data.get("summary"):
+            continue
+        part_text = "\n".join(parts.get(str(row["id"]), []))
+        body = part_text if part_text else _message_body(data)
+        _add(messages, str(kind), body, "\n")
+    return messages
+
+
+def opencode_messages(cwd: Path) -> list[tuple[str, str]] | None:
+    path = opencode_database_path()
+    if not path.is_file():
+        return None
+    database: sqlite3.Connection | None = None
+    try:
+        database = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+        database.row_factory = sqlite3.Row
+        database.execute("PRAGMA query_only = ON")
+        schema = _opencode_schema(database)
+        if schema is None:
+            return None
+        session_id = _opencode_session_id(database, schema[0], cwd)
+        if session_id is None:
+            return None
+        return _opencode_turns(database, schema[1], schema[2], session_id)
+    except sqlite3.Error:
+        return None
+    finally:
+        if database is not None:
+            database.close()
+
+
+def messages_for(host: str, cwd: Path) -> list[tuple[str, str]] | None:
+    if host == "opencode":
+        return opencode_messages(cwd)
+    path = transcript_for(host, cwd)
+    if path is None or not path.is_file():
+        return None
+    return load_messages(path)
 
 
 def speak(text: str, audio_out: Path | None) -> None:
@@ -264,7 +454,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--conversation", type=Path)
     parser.add_argument("--audio-out", type=Path)
-    parser.add_argument("--host", choices=("auto", "grok", "claude", "codex"), default="auto")
+    parser.add_argument(
+        "--host",
+        choices=("auto", "grok", "claude", "codex", "opencode"),
+        default="auto",
+    )
     parser.add_argument("--cwd", type=Path, default=Path.cwd())
     return parser.parse_args(argv)
 
@@ -272,14 +466,17 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     if args.conversation is not None:
-        path = args.conversation
+        if not args.conversation.is_file():
+            sys.stderr.write("speech-failed\n")
+            return 1
+        messages = load_messages(args.conversation)
     else:
         host = detect_host() if args.host == "auto" else args.host
-        path = transcript_for(host, args.cwd)
-    if path is None or not path.is_file():
-        sys.stderr.write("speech-failed\n")
-        return 1
-    words = last_speakable(load_messages(path))
+        messages = messages_for(host, args.cwd)
+        if messages is None:
+            sys.stderr.write("speech-failed\n")
+            return 1
+    words = last_speakable(messages)
     if not words:
         sys.stderr.write("no-reply\n")
         return 2

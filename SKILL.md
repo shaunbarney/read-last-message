@@ -17,6 +17,6 @@ python3 ~/.agents/skills/read-last-message/scripts/read_last_message.py
 
 The script reads this conversation, keeps the latest assistant reply's words, drops markup that is not words, and speaks those words with the local neural voice nano-edge-tts. It does not print the reply. It does not call the Mac `say` command or a network voice.
 
-If that path is missing, run `scripts/read_last_message.py` next to this file. Pass `--host grok`, `--host claude`, or `--host codex` only when the automatic host is wrong. Never pass the reply itself.
+If that path is missing, run `scripts/read_last_message.py` next to this file. Pass `--host grok`, `--host claude`, `--host codex`, or `--host opencode` only when the automatic host is wrong. Never pass the reply itself.
 
 If the script fails, the chat may say `Speech failed.` and nothing else.

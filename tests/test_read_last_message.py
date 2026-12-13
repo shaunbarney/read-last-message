@@ -3,9 +3,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import json
 import os
 from pathlib import Path
+import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -175,6 +179,320 @@ class ReadLastMessageTest(unittest.TestCase):
             module.claude_project_slug(Path("/repo/.claude/worktrees/demo")),
             "-repo--claude-worktrees-demo",
         )
+
+    def _module(self):
+        spec = importlib.util.spec_from_file_location("read_last_message_hosts", SCRIPT)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def _speak(self, args: list[str], **extra: str) -> tuple[subprocess.CompletedProcess[str], str, bool]:
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            capture = Path(tmp) / "spoken.txt"
+            marker = Path(tmp) / "system-voice-invoked"
+            fake = bin_dir / "say"
+            fake.write_text(FAKE_SAY, encoding="utf-8")
+            fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+            env = os.environ.copy()
+            for name in (
+                "GROK_SESSION_ID",
+                "CLAUDECODE",
+                "CLAUDE_CODE_ENTRYPOINT",
+                "CODEX_THREAD_ID",
+                "CODEX_SANDBOX",
+                "OPENCODE_SESSION_ID",
+                "OPENCODE_CLIENT",
+                "OPENCODE_DB",
+                "OPENCODE_DATA_DIR",
+            ):
+                env.pop(name, None)
+            env["PATH"] = str(bin_dir)
+            env["SAY_MARKER"] = str(marker)
+            env["READ_LAST_MESSAGE_CAPTURE"] = str(capture)
+            env["GROK_HOME"] = str(Path(tmp) / "empty-grok")
+            env.update(extra)
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT), *args],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+            spoken = capture.read_text(encoding="utf-8") if capture.is_file() else ""
+            return proc, spoken, marker.exists()
+
+    def test_claude_codex_and_opencode_read_the_current_project(self) -> None:
+        module = self._module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            claude_home = root / "claude"
+            slug = module.claude_project_slug(project)
+            session = claude_home / "projects" / slug
+            session.mkdir(parents=True)
+            shutil.copy(HOST_FIXTURES["claude"], session / "current.jsonl")
+            decoy = claude_home / "projects" / "other-project"
+            decoy.mkdir()
+            (decoy / "newer.jsonl").write_text(
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "message": {"role": "assistant", "content": [{"type": "text", "text": EARLIER}]},
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            proc, spoken, system_voice = self._speak(
+                ["--host", "auto", "--cwd", str(project)],
+                CLAUDECODE="1",
+                CLAUDE_CONFIG_DIR=str(claude_home),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(spoken, HOST_EXPECTED)
+            self.assertNotIn(EARLIER, spoken)
+            self.assertEqual(proc.stdout, "")
+            self.assertFalse(system_voice)
+
+            codex_home = root / "codex" / "sessions"
+            wrong = codex_home / "2026" / "12" / "13"
+            wrong.mkdir(parents=True)
+            matching = codex_home / "2026" / "12" / "12"
+            matching.mkdir()
+            (wrong / "newer.jsonl").write_text(
+                "\n".join(
+                    [
+                        json.dumps({"type": "session_meta", "payload": {"cwd": "/somewhere/else"}}),
+                        json.dumps(
+                            {
+                                "type": "response_item",
+                                "payload": {
+                                    "role": "assistant",
+                                    "content": [{"type": "output_text", "text": EARLIER}],
+                                },
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            shutil.copy(HOST_FIXTURES["codex"], matching / "current.jsonl")
+            current = (matching / "current.jsonl").read_text(encoding="utf-8")
+            current = current.replace('"/tmp/example"', json.dumps(str(project.resolve())))
+            (matching / "current.jsonl").write_text(current, encoding="utf-8")
+            os.utime(wrong / "newer.jsonl", (2_000_000_000, 2_000_000_000))
+            proc, spoken, system_voice = self._speak(
+                ["--host", "auto", "--cwd", str(project)],
+                CODEX_THREAD_ID="thread-1",
+                CODEX_HOME=str(root / "codex"),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(spoken, HOST_EXPECTED)
+            self.assertNotIn(EARLIER, spoken)
+            self.assertEqual(proc.stdout, "")
+            self.assertFalse(system_voice)
+
+            database = root / "opencode.db"
+            self._write_opencode_v2(database, project)
+            proc, spoken, system_voice = self._speak(
+                ["--host", "auto", "--cwd", str(project)],
+                OPENCODE_SESSION_ID="",
+                OPENCODE_CLIENT="cli",
+                OPENCODE_DB=str(database),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(spoken, HOST_EXPECTED)
+            self.assertNotIn(EARLIER, spoken)
+            self.assertNotIn("Do not speak this thought", spoken)
+            self.assertEqual(proc.stdout, "")
+            self.assertFalse(system_voice)
+            os.environ["OPENCODE_DB"] = str(database)
+            os.environ["OPENCODE_SESSION_ID"] = "child"
+            try:
+                selected = module.opencode_messages(project)
+            finally:
+                os.environ.pop("OPENCODE_DB", None)
+                os.environ.pop("OPENCODE_SESSION_ID", None)
+            self.assertIsNotNone(selected)
+            self.assertEqual(module.last_speakable(selected), EARLIER)
+
+            legacy = root / "legacy.db"
+            self._write_opencode_legacy(legacy, project)
+            proc, spoken, system_voice = self._speak(
+                ["--host", "opencode", "--cwd", str(project)],
+                OPENCODE_DB=str(legacy),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(spoken, HOST_EXPECTED)
+            self.assertNotIn(EARLIER, spoken)
+            self.assertEqual(proc.stdout, "")
+            self.assertFalse(system_voice)
+
+    def _write_opencode_v2(self, database: Path, project: Path) -> None:
+        with contextlib.closing(sqlite3.connect(database)) as connection:
+            connection.executescript(
+                """
+                CREATE TABLE session_v2 (
+                    id TEXT PRIMARY KEY,
+                    directory TEXT,
+                    parent_id TEXT,
+                    time_updated INTEGER,
+                    time_archived INTEGER
+                );
+                CREATE TABLE session_message (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT,
+                    type TEXT,
+                    seq INTEGER,
+                    data TEXT
+                );
+                CREATE TABLE session_part (
+                    message_id TEXT,
+                    session_id TEXT,
+                    ordinal INTEGER,
+                    type TEXT,
+                    data TEXT
+                );
+                """
+            )
+            connection.execute(
+                "INSERT INTO session_v2 VALUES ('other', '/elsewhere', NULL, 50, NULL)"
+            )
+            connection.execute(
+                "INSERT INTO session_message VALUES ('other-assistant', 'other', 'assistant', 1, '{}')"
+            )
+            connection.execute(
+                "INSERT INTO session_part VALUES (?, 'other', 1, 'text', ?)",
+                ("other-assistant", json.dumps({"type": "text", "text": EARLIER})),
+            )
+            connection.execute(
+                "INSERT INTO session_v2 VALUES ('child', ?, 'parent', 40, NULL)",
+                (str(project.resolve()),),
+            )
+            connection.execute(
+                "INSERT INTO session_message VALUES ('child-assistant', 'child', 'assistant', 1, '{}')"
+            )
+            connection.execute(
+                "INSERT INTO session_part VALUES (?, 'child', 1, 'text', ?)",
+                ("child-assistant", json.dumps({"type": "text", "text": EARLIER})),
+            )
+            connection.execute(
+                "INSERT INTO session_v2 VALUES ('current', ?, NULL, 10, NULL)",
+                (str(project.resolve()),),
+            )
+            connection.execute(
+                "INSERT INTO session_message VALUES ('user-old', 'current', 'user', 1, ?)",
+                (json.dumps({"text": "What changed?"}),),
+            )
+            connection.execute(
+                "INSERT INTO session_message VALUES ('assistant-old', 'current', 'assistant', 2, '{}')"
+            )
+            connection.execute(
+                "INSERT INTO session_part VALUES (?, 'current', 1, 'text', ?)",
+                ("assistant-old", json.dumps({"type": "text", "text": EARLIER})),
+            )
+            connection.execute(
+                "INSERT INTO session_message VALUES ('user-new', 'current', 'user', 3, ?)",
+                (json.dumps({"text": "/read-last-message"}),),
+            )
+            connection.execute(
+                "INSERT INTO session_message VALUES ('assistant-new', 'current', 'assistant', 4, '{}')"
+            )
+            connection.execute(
+                "INSERT INTO session_part VALUES (?, 'current', 1, 'reasoning', ?)",
+                (
+                    "assistant-new",
+                    json.dumps({"type": "reasoning", "text": "Do not speak this thought."}),
+                ),
+            )
+            connection.execute(
+                "INSERT INTO session_part VALUES (?, 'current', 2, 'text', ?)",
+                (
+                    "assistant-new",
+                    json.dumps({"type": "text", "text": "The **latest** reply says the window is open."}),
+                ),
+            )
+            connection.execute(
+                "INSERT INTO session_message VALUES ('assistant-tool', 'current', 'assistant', 5, '{}')"
+            )
+            connection.execute(
+                "INSERT INTO session_part VALUES (?, 'current', 1, 'tool', ?)",
+                ("assistant-tool", json.dumps({"type": "tool", "text": EARLIER})),
+            )
+            connection.commit()
+
+    def _write_opencode_legacy(self, database: Path, project: Path) -> None:
+        with contextlib.closing(sqlite3.connect(database)) as connection:
+            connection.executescript(
+                """
+                CREATE TABLE session (
+                    id TEXT PRIMARY KEY,
+                    directory TEXT NOT NULL,
+                    parent_id TEXT,
+                    time_updated INTEGER NOT NULL,
+                    time_archived INTEGER
+                );
+                CREATE TABLE message (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    time_created INTEGER NOT NULL,
+                    data TEXT NOT NULL
+                );
+                CREATE TABLE part (
+                    id TEXT PRIMARY KEY,
+                    message_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    time_created INTEGER NOT NULL,
+                    data TEXT NOT NULL
+                );
+                """
+            )
+            connection.execute(
+                "INSERT INTO session VALUES ('current', ?, NULL, 3, NULL)",
+                (str(project.resolve()),),
+            )
+            connection.execute(
+                "INSERT INTO message VALUES ('user-1', 'current', 1, ?)",
+                (json.dumps({"role": "user"}),),
+            )
+            connection.execute(
+                "INSERT INTO part VALUES ('part-user', 'user-1', 'current', 1, ?)",
+                (json.dumps({"type": "text", "text": "What changed?"}),),
+            )
+            connection.execute(
+                "INSERT INTO message VALUES ('assistant-1', 'current', 2, ?)",
+                (json.dumps({"role": "assistant", "finish": "stop"}),),
+            )
+            connection.execute(
+                "INSERT INTO part VALUES ('part-old', 'assistant-1', 'current', 2, ?)",
+                (json.dumps({"type": "text", "text": EARLIER}),),
+            )
+            connection.execute(
+                "INSERT INTO message VALUES ('user-2', 'current', 3, ?)",
+                (json.dumps({"role": "user"}),),
+            )
+            connection.execute(
+                "INSERT INTO part VALUES ('part-user-2', 'user-2', 'current', 3, ?)",
+                (json.dumps({"type": "text", "text": "/read-last-message"}),),
+            )
+            connection.execute(
+                "INSERT INTO message VALUES ('assistant-2', 'current', 4, ?)",
+                (json.dumps({"role": "assistant", "finish": "stop"}),),
+            )
+            connection.execute(
+                "INSERT INTO part VALUES ('part-thought', 'assistant-2', 'current', 4, ?)",
+                (json.dumps({"type": "reasoning", "text": "Do not speak this thought."}),),
+            )
+            connection.execute(
+                "INSERT INTO part VALUES ('part-reply', 'assistant-2', 'current', 5, ?)",
+                (json.dumps({"type": "text", "text": "The **latest** reply says the window is open."}),),
+            )
+            connection.commit()
 
 
 if __name__ == "__main__":
