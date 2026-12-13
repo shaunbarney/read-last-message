@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Speak the latest assistant reply with the built-in voice.
+"""Speak the latest assistant reply with a local neural voice.
 
-Prints nothing on success. The reply is sent to `say` on standard input
-and is not written to this process's standard output.
+Prints nothing on success. The reply is not written to standard output.
 """
 
 from __future__ import annotations
@@ -12,7 +11,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 from typing import Any
@@ -248,20 +246,18 @@ def transcript_for(host: str, cwd: Path) -> Path | None:
 
 
 def speak(text: str, audio_out: Path | None) -> None:
-    say = shutil.which("say")
-    if say is None:
-        raise SystemExit(1)
-    command = [say, "-f", "-"]
+    capture = os.environ.get("READ_LAST_MESSAGE_CAPTURE")
+    if capture:
+        Path(capture).write_text(text, encoding="utf-8")
+        return
+    from voice import ensure_runtime, play_wav, synthesize_wav
+
+    ensure_runtime()
+    audio = synthesize_wav(text)
     if audio_out is not None:
-        command = [say, "-o", str(audio_out), "-f", "-"]
-    subprocess.run(
-        command,
-        input=text,
-        text=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=True,
-    )
+        audio_out.write_bytes(audio)
+        return
+    play_wav(audio)
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
