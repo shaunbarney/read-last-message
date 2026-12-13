@@ -5,8 +5,7 @@
 <h1 align="center">read-last-message</h1>
 
 <p align="center">
-  Type <code>/read-last-message</code> and hear the latest reply.<br>
-  The words stay out of the chat.
+  Hear the latest reply. The words stay out of the chat.
 </p>
 
 <p align="center">
@@ -37,21 +36,22 @@ Start a new chat. If OpenCode was already open, quit it and open it again so it 
 | App | Skill folder |
 | --- | --- |
 | Claude Code | `~/.claude/skills/read-last-message` |
-| Codex | `~/.codex/skills/read-last-message` |
+| Codex | `~/.agents/skills/read-last-message` |
 | OpenCode | `~/.config/opencode/skills/read-last-message` |
 | Grok | `~/.grok/skills/read-last-message` |
 
-OpenCode also reads `~/.agents/skills` and `~/.claude/skills`. The OpenCode link above is the direct one.
+Codex reads `~/.agents/skills`. The install also links `~/.codex/skills/read-last-message` to the same folder. Link the skill folder. A link that replaces only `SKILL.md` is ignored, and a skill folder whose name starts with a dot is ignored. OpenCode also reads `~/.agents/skills` and `~/.claude/skills`. The OpenCode link above is the direct one.
 
 ## Use
 
-In the chat, type:
+| App | Type this |
+| --- | --- |
+| Claude Code | `/read-last-message` |
+| Grok | `/read-last-message` |
+| Codex | `$read-last-message` |
+| OpenCode | `/skills` or `@read-last-message` |
 
-```text
-/read-last-message
-```
-
-You should hear the latest reply. The chat stays empty. If speech cannot start, the only chat text is `Speech failed.`
+Codex also lists this skill under `/skills`. You should hear the latest reply. The chat stays empty. If speech cannot start, the only chat text is `Speech failed.`
 
 The script recognizes Claude Code, Codex, OpenCode, and Grok from the environment those apps set. Pass a host only when that choice is wrong:
 

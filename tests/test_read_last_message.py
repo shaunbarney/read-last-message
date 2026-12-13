@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import stat
@@ -35,6 +36,25 @@ HOST_EXPECTED = "The latest reply says the window is open."
 CHUNK_GAP = ROOT / "tests" / "fixtures" / "grok-chunk-gap.jsonl"
 CHUNK_GAP_EXPECTED = "The count is three. The skill is ready."
 EARLIER = "alpha bravo"
+
+
+def _keystroke_rows(text: str) -> dict[str, str]:
+    """Rows from the published 'Type this' table. Cells keep their backticks."""
+    rows: dict[str, str] = {}
+    in_table = False
+    for line in text.splitlines():
+        if line.startswith("| App | Type this |"):
+            in_table = True
+            continue
+        if not in_table:
+            continue
+        if not line.startswith("|"):
+            break
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) < 2 or cells[0].startswith("-"):
+            continue
+        rows[cells[0]] = cells[1]
+    return rows
 
 FAKE_SAY = textwrap.dedent(
     """\
@@ -113,6 +133,37 @@ class ReadLastMessageTest(unittest.TestCase):
             else:
                 self.assertEqual(spoken_once, first)
         print(f"announcement_skipped spoken={first!r} launches=2 stdout_empty=True")
+
+    def test_shipped_skill_names_each_hosts_keystroke(self) -> None:
+        skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for label, text in (("SKILL.md", skill), ("README.md", readme)):
+            rows = _keystroke_rows(text)
+            with self.subTest(file=label):
+                self.assertIn("$read-last-message", rows["Codex"])
+                self.assertNotIn("/read-last-message", rows["Codex"])
+                self.assertIn("/read-last-message", rows["Claude Code"])
+                self.assertIn("/read-last-message", rows["Grok"])
+                opencode = rows["OpenCode"]
+                self.assertTrue(
+                    "/skills" in opencode or "@read-last-message" in opencode,
+                    opencode,
+                )
+        self.assertIn("$read-last-message", skill)
+        self.assertIn("hear the last reply", skill)
+        self.assertNotIn("type `/read-last-message`", readme.lower())
+        for line in readme.splitlines():
+            visible = re.sub(r"`[^`]*`", "", line)
+            visible = re.sub(r"~/[^\s]+", "", visible)
+            if "codex" in visible.lower() and "/read-last-message" in visible:
+                self.fail(f"README tells Codex to use the slash command: {line}")
+        print(
+            "keystrokes "
+            f"codex={_keystroke_rows(readme)['Codex']!r} "
+            f"claude={_keystroke_rows(readme)['Claude Code']!r} "
+            f"grok={_keystroke_rows(readme)['Grok']!r} "
+            f"opencode={_keystroke_rows(readme)['OpenCode']!r}"
+        )
 
     def test_host_transcripts_speak_the_last_reply_only(self) -> None:
         for name, path in HOST_FIXTURES.items():
